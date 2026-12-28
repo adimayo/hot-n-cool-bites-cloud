@@ -1,0 +1,13 @@
+{
+  "name": "hot-n-cool-bites-cloud",
+  "version": "2.0.0",
+  "description": "Hot n Cool Bites - Multi-Stall Food Business & Staff Billing Cloud App",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.9.0",
+    "express": "^5.2.1"
+  }
+}

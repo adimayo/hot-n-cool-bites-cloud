@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: hot-n-cool-bites
+    runtime: node
+    plan: free
+    buildCommand: cd backend && npm install
+    startCommand: cd backend && npm start
+    envVars:
+      - key: DATA_DIR
+        value: /tmp/hnc-data

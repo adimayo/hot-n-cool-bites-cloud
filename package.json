@@ -1,0 +1,1 @@
+{"name":"hnc-app","version":"1.0.0","private":true,"description":"Hot n Cool Bites","dependencies":{"@capacitor/android":"^9.2.1","@capacitor/cli":"^8.7.2","@capacitor/core":"^9.2.1"}}
