@@ -47,13 +47,28 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT UNIQUE NOT NULL,
+    phone TEXT DEFAULT '',
     name TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('owner', 'staff')),
     pin_hash TEXT NOT NULL,
     stall_id TEXT,
+    monthly_salary INTEGER DEFAULT 0,
     active INTEGER DEFAULT 1,
     created_at TEXT DEFAULT (datetime('now')),
     FOREIGN KEY (stall_id) REFERENCES stalls(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS salary_transactions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL CHECK(type IN ('advance', 'salary_paid', 'bonus', 'deduction')),
+    amount INTEGER NOT NULL,
+    note TEXT DEFAULT '',
+    date TEXT NOT NULL,
+    month TEXT NOT NULL,
+    created_by TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
   CREATE TABLE IF NOT EXISTS sessions (
@@ -85,6 +100,17 @@ db.exec(`
   );
 `);
 
+// Safe migrations for existing DBs
+try { db.exec("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''"); } catch (_) {}
+try { db.exec("ALTER TABLE users ADD COLUMN monthly_salary INTEGER DEFAULT 0"); } catch (_) {}
+
+function normalizePhone(val) {
+  let s = String(val || '').trim().replace(/[\s\-()]/g, '');
+  if (s.startsWith('+92')) s = '0' + s.slice(3);
+  else if (s.startsWith('92') && s.length === 12) s = '0' + s.slice(2);
+  return s;
+}
+
 function hashPin(pin) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(String(pin), salt, 64).toString('hex');
@@ -109,11 +135,11 @@ if (userCount === 0) {
   insertStall.run('stall_2', 'Stall 2 - Branch 2', 'Branch 2');
 
   const insertUser = db.prepare(
-    'INSERT INTO users (id, username, name, role, pin_hash, stall_id, active) VALUES (?, ?, ?, ?, ?, ?, 1)'
+    'INSERT INTO users (id, username, phone, name, role, pin_hash, stall_id, monthly_salary, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)'
   );
-  insertUser.run('owner_1', 'admin', 'Owner (Admin)', 'owner', hashPin('1234'), null);
-  insertUser.run('staff_1', 'staff1', 'Staff Stall 1', 'staff', hashPin('1111'), 'stall_1');
-  insertUser.run('staff_2', 'staff2', 'Staff Stall 2', 'staff', hashPin('2222'), 'stall_2');
+  insertUser.run('owner_1', 'admin', '03000000000', 'Owner (Admin)', 'owner', hashPin('1234'), null, 0);
+  insertUser.run('staff_1', 'staff1', '03001111111', 'Staff Stall 1', 'staff', hashPin('1111'), 'stall_1', 25000);
+  insertUser.run('staff_2', 'staff2', '03002222222', 'Staff Stall 2', 'staff', hashPin('2222'), 'stall_2', 25000);
 }
 
 const VALID_KEYS = new Set([
@@ -240,15 +266,19 @@ app.get('/api/health', (req, res) => {
 });
 
 app.post('/api/auth/login', (req, res) => {
-  const username = String(req.body.username || '').trim().toLowerCase();
+  const rawIdent = String(req.body.username || req.body.phone || '').trim();
+  const identLower = rawIdent.toLowerCase();
+  const phoneNorm = normalizePhone(rawIdent);
   const pin = String(req.body.pin || '').trim();
-  if (!username || !pin) {
-    return res.status(400).json({ error: 'Username aur PIN dono darj karein.' });
+  if (!rawIdent || !pin) {
+    return res.status(400).json({ error: 'Phone Number aur PIN dono darj karein.' });
   }
 
-  const user = db.prepare('SELECT * FROM users WHERE LOWER(username) = ?').get(username);
+  const user = db.prepare(
+    'SELECT * FROM users WHERE LOWER(username) = ? OR (phone != \'\' AND phone = ?)'
+  ).get(identLower, phoneNorm);
   if (!user || !verifyPin(pin, user.pin_hash)) {
-    return res.status(401).json({ error: 'Galat Username ya PIN!' });
+    return res.status(401).json({ error: 'Galat Number ya PIN!' });
   }
   if (!user.active) {
     return res.status(403).json({ error: 'Aap ka account Owner ne band (disable) kar diya hai.' });
@@ -266,6 +296,7 @@ app.post('/api/auth/login', (req, res) => {
     user: {
       id: user.id,
       username: user.username,
+      phone: user.phone || '',
       name: user.name,
       role: user.role,
       stall_id: user.stall_id
@@ -330,7 +361,7 @@ app.patch('/api/stalls/:id', authMiddleware, ownerOnly, (req, res) => {
 // Staff Management (Owner Only)
 app.get('/api/staff', authMiddleware, ownerOnly, (req, res) => {
   const rows = db.prepare(`
-    SELECT u.id, u.username, u.name, u.role, u.stall_id, u.active, u.created_at, s.name as stall_name
+    SELECT u.id, u.username, u.phone, u.name, u.role, u.stall_id, u.monthly_salary, u.active, u.created_at, s.name as stall_name
     FROM users u
     LEFT JOIN stalls s ON s.id = u.stall_id
     ORDER BY u.role ASC, u.created_at ASC
@@ -340,16 +371,21 @@ app.get('/api/staff', authMiddleware, ownerOnly, (req, res) => {
 
 app.post('/api/staff', authMiddleware, ownerOnly, (req, res) => {
   const name = String(req.body.name || '').trim();
-  const username = String(req.body.username || '').trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+  const phone = normalizePhone(req.body.phone || req.body.username || '');
+  const usernameRaw = String(req.body.username || phone || '').trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+  const username = usernameRaw || phone;
   const pin = String(req.body.pin || '').trim();
   const stallId = String(req.body.stall_id || '').trim();
+  const monthlySalary = Math.max(0, parseInt(req.body.monthly_salary || '0', 10) || 0);
 
-  if (!name || !username || pin.length < 4 || !stallId) {
-    return res.status(400).json({ error: 'Naam, Username, 4+ digit PIN aur Stall select karein.' });
+  if (!name || (!phone && !username) || pin.length < 4 || !stallId) {
+    return res.status(400).json({ error: 'Naam, Mobile Number, 4+ digit PIN aur Stall select karein.' });
   }
-  const existing = db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(username);
+  const existing = db.prepare(
+    "SELECT id FROM users WHERE LOWER(username) = ? OR (phone != '' AND phone = ?)"
+  ).get(username, phone);
   if (existing) {
-    return res.status(400).json({ error: 'Yeh username pehle se maujood hai.' });
+    return res.status(400).json({ error: 'Yeh Mobile Number ya Username pehle se maujood hai.' });
   }
   const stall = db.prepare('SELECT id FROM stalls WHERE id = ? AND active = 1').get(stallId);
   if (!stall) {
@@ -358,10 +394,10 @@ app.post('/api/staff', authMiddleware, ownerOnly, (req, res) => {
 
   const id = 'staff_' + Date.now().toString(36) + '_' + crypto.randomBytes(2).toString('hex');
   db.prepare(
-    'INSERT INTO users (id, username, name, role, pin_hash, stall_id, active) VALUES (?, ?, ?, ?, ?, ?, 1)'
-  ).run(id, username, name, 'staff', hashPin(pin), stallId);
+    'INSERT INTO users (id, username, phone, name, role, pin_hash, stall_id, monthly_salary, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)'
+  ).run(id, username, phone, name, 'staff', hashPin(pin), stallId, monthlySalary);
 
-  logActivity(stallId, req.user, 'CREATE_STAFF', `Added staff ${name} (${username})`);
+  logActivity(stallId, req.user, 'CREATE_STAFF', `Added staff ${name} (${phone || username})`);
   res.json({ ok: true, id });
 });
 
@@ -375,17 +411,107 @@ app.patch('/api/staff/:id', authMiddleware, ownerOnly, (req, res) => {
   const active = req.body.active !== undefined ? (req.body.active ? 1 : 0) : target.active;
   const stallId = req.body.stall_id !== undefined ? req.body.stall_id : target.stall_id;
   const name = req.body.name !== undefined ? String(req.body.name).trim() : target.name;
+  const phone = req.body.phone !== undefined ? normalizePhone(req.body.phone) : target.phone;
+  const monthlySalary = req.body.monthly_salary !== undefined
+    ? Math.max(0, parseInt(req.body.monthly_salary, 10) || 0)
+    : (target.monthly_salary || 0);
   const pinHash = req.body.pin && String(req.body.pin).trim().length >= 4
     ? hashPin(String(req.body.pin).trim())
     : target.pin_hash;
 
-  db.prepare('UPDATE users SET active = ?, stall_id = ?, name = ?, pin_hash = ? WHERE id = ?')
-    .run(active, stallId, name, pinHash, target.id);
+  db.prepare('UPDATE users SET active = ?, stall_id = ?, name = ?, phone = ?, monthly_salary = ?, pin_hash = ? WHERE id = ?')
+    .run(active, stallId, name, phone, monthlySalary, pinHash, target.id);
 
   if (!active) {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
   }
   logActivity(stallId, req.user, 'UPDATE_STAFF', `Updated ${target.username}: active=${active}`);
+  res.json({ ok: true });
+});
+
+// ═══════════════════════════════════════
+// STAFF SALARY & ADVANCES (STRICT PRIVACY)
+// Owner sees all staff; Staff sees ONLY their own record
+// ═══════════════════════════════════════
+app.get('/api/salary/summary', authMiddleware, (req, res) => {
+  const month = String(req.query.month || new Date().toISOString().slice(0, 7)).slice(0, 7);
+  const users = req.user.role === 'owner'
+    ? db.prepare(`
+        SELECT u.id, u.name, u.phone, u.username, u.stall_id, u.monthly_salary, u.active, s.name as stall_name
+        FROM users u LEFT JOIN stalls s ON s.id = u.stall_id
+        WHERE u.role = 'staff' ORDER BY u.active DESC, u.created_at ASC
+      `).all()
+    : db.prepare(`
+        SELECT u.id, u.name, u.phone, u.username, u.stall_id, u.monthly_salary, u.active, s.name as stall_name
+        FROM users u LEFT JOIN stalls s ON s.id = u.stall_id
+        WHERE u.id = ?
+      `).all(req.user.id);
+
+  const txStmt = db.prepare('SELECT * FROM salary_transactions WHERE user_id = ? AND month = ? ORDER BY date DESC, created_at DESC');
+  const records = users.map((u) => {
+    const txs = txStmt.all(u.id, month);
+    const totalAdvance = txs.filter((t) => t.type === 'advance').reduce((s, t) => s + t.amount, 0);
+    const totalPaid = txs.filter((t) => t.type === 'salary_paid').reduce((s, t) => s + t.amount, 0);
+    const totalBonus = txs.filter((t) => t.type === 'bonus').reduce((s, t) => s + t.amount, 0);
+    const totalDeduction = txs.filter((t) => t.type === 'deduction').reduce((s, t) => s + t.amount, 0);
+    const base = u.monthly_salary || 0;
+    const netSalary = base + totalBonus - totalDeduction;
+    const pending = netSalary - totalAdvance - totalPaid;
+    return {
+      user_id: u.id,
+      name: u.name,
+      phone: u.phone || u.username,
+      stall_name: u.stall_name || '—',
+      active: u.active,
+      month,
+      monthly_salary: base,
+      total_advance: totalAdvance,
+      total_paid: totalPaid,
+      total_bonus: totalBonus,
+      total_deduction: totalDeduction,
+      pending_salary: pending,
+      transactions: txs
+    };
+  });
+
+  res.json({ month, records });
+});
+
+app.post('/api/salary/set', authMiddleware, ownerOnly, (req, res) => {
+  const userId = String(req.body.user_id || '').trim();
+  const salary = Math.max(0, parseInt(req.body.monthly_salary || '0', 10) || 0);
+  const target = db.prepare("SELECT id, name, stall_id FROM users WHERE id = ? AND role = 'staff'").get(userId);
+  if (!target) return res.status(404).json({ error: 'Staff nahi mila' });
+  db.prepare('UPDATE users SET monthly_salary = ? WHERE id = ?').run(salary, userId);
+  logActivity(target.stall_id, req.user, 'SET_SALARY', `${target.name}: Rs.${salary}`);
+  res.json({ ok: true });
+});
+
+app.post('/api/salary/tx', authMiddleware, ownerOnly, (req, res) => {
+  const userId = String(req.body.user_id || '').trim();
+  const type = String(req.body.type || '').trim();
+  const amount = Math.max(1, parseInt(req.body.amount || '0', 10) || 0);
+  const note = String(req.body.note || '').trim();
+  const date = String(req.body.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const month = String(req.body.month || date.slice(0, 7)).slice(0, 7);
+
+  if (!['advance', 'salary_paid', 'bonus', 'deduction'].includes(type)) {
+    return res.status(400).json({ error: 'Invalid salary transaction type' });
+  }
+  const target = db.prepare("SELECT id, name, stall_id FROM users WHERE id = ? AND role = 'staff'").get(userId);
+  if (!target) return res.status(404).json({ error: 'Staff nahi mila' });
+
+  const id = 'sal_' + Date.now().toString(36) + '_' + crypto.randomBytes(2).toString('hex');
+  db.prepare(
+    'INSERT INTO salary_transactions (id, user_id, type, amount, note, date, month, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(id, userId, type, amount, note, date, month, req.user.name);
+
+  logActivity(target.stall_id, req.user, 'SALARY_' + type.toUpperCase(), `${target.name}: Rs.${amount}${note ? ' (' + note + ')' : ''}`);
+  res.json({ ok: true, id });
+});
+
+app.delete('/api/salary/tx/:id', authMiddleware, ownerOnly, (req, res) => {
+  db.prepare('DELETE FROM salary_transactions WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
 });
 

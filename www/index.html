@@ -427,6 +427,10 @@ tr:last-child td{border-bottom:none}
     <div id="admin-body"></div>
   </div>
 
+  <div id="pnl-salary" class="pnl">
+    <div id="salary-body"></div>
+  </div>
+
   <div class="nav">
     <button class="nb on" onclick="goTab('dash')"><span class="ni">📊</span>Home</button>
     <button class="nb" onclick="goTab('bill')"><span class="ni">🧾</span>Bill</button>
@@ -437,6 +441,7 @@ tr:last-child td{border-bottom:none}
     <button class="nb" onclick="goTab('khareed')"><span class="ni">🛒</span>Khareed</button>
     <button class="nb" onclick="goTab('report')"><span class="ni">📅</span>Report</button>
     <button class="nb" id="nb-admin" style="display:none" onclick="goTab('admin')"><span class="ni">👥</span>Staff</button>
+    <button class="nb" id="nb-salary" style="display:none" onclick="goTab('salary')"><span class="ni">💼</span>Salary</button>
   </div>
 </div>
 
@@ -632,8 +637,190 @@ var _saveTimer = null;
 var _isSyncing = false;
 var _pollTimer = null;
 
+var isNativeShell = (location.protocol === 'capacitor:' || location.protocol === 'file:' || location.hostname === 'localhost');
+function isCloudMode() { return !!API_BASE || !isNativeShell; }
+
+function openSrvModal() {
+  document.getElementById('srv-url-inp').value = API_BASE || '';
+  document.getElementById('srv-modal').classList.add('on');
+}
+function saveSrvUrl() {
+  var v = (document.getElementById('srv-url-inp').value || '').trim().replace(/\/+$/, '');
+  API_BASE = v;
+  if (v) localStorage.setItem('hnc_server_url', v);
+  else localStorage.removeItem('hnc_server_url');
+  document.getElementById('srv-modal').classList.remove('on');
+  toast(v ? '☁️ Cloud Server URL save ho gaya!' : '📱 Local Mode active hai');
+}
+
+function normPhone(val) {
+  var s = String(val || '').trim().replace(/[\s\-()]/g, '');
+  if (s.indexOf('+92') === 0) s = '0' + s.slice(3);
+  else if (s.indexOf('92') === 0 && s.length === 12) s = '0' + s.slice(2);
+  return s;
+}
+
+function getLocalDB() {
+  var raw = localStorage.getItem('hnc_local_db_v3');
+  if (raw) { try { return JSON.parse(raw); } catch (e) {} }
+  var seed = {
+    stalls: [
+      { id: 'stall_1', name: 'Stall 1 - Adda Plot', location: 'Adda Plot', active: 1 },
+      { id: 'stall_2', name: 'Stall 2 - Branch 2', location: 'Branch 2', active: 1 }
+    ],
+    users: [
+      { id: 'owner_1', username: 'admin', phone: '03000000000', name: 'Owner (Admin)', role: 'owner', pin: '1234', stall_id: null, monthly_salary: 0, active: 1 },
+      { id: 'staff_1', username: 'staff1', phone: '03001111111', name: 'Staff Stall 1', role: 'staff', pin: '1111', stall_id: 'stall_1', monthly_salary: 25000, active: 1 },
+      { id: 'staff_2', username: 'staff2', phone: '03002222222', name: 'Staff Stall 2', role: 'staff', pin: '2222', stall_id: 'stall_2', monthly_salary: 25000, active: 1 }
+    ],
+    salary_txs: [],
+    stall_data: {},
+    activity: []
+  };
+  localStorage.setItem('hnc_local_db_v3', JSON.stringify(seed));
+  return seed;
+}
+function saveLocalDB(db) { localStorage.setItem('hnc_local_db_v3', JSON.stringify(db)); }
+
+function localApi(url, opts) {
+  var method = (opts.method || 'GET').toUpperCase();
+  var body = opts.body ? JSON.parse(opts.body) : {};
+  var db = getLocalDB();
+  var pathOnly = url.split('?')[0];
+  var qs = new URLSearchParams(url.split('?')[1] || '');
+
+  function getAuthUser() {
+    if (!authToken || authToken.indexOf('local_') !== 0) return null;
+    var uid = authToken.slice(6);
+    var u = db.users.find(function (x) { return x.id === uid; });
+    if (!u || !u.active) return null;
+    return u;
+  }
+  function stallsFor(u) {
+    return u.role === 'owner' ? db.stalls.filter(function (s) { return s.active; }) : db.stalls.filter(function (s) { return s.id === u.stall_id && s.active; });
+  }
+
+  if (pathOnly === '/api/auth/login' && method === 'POST') {
+    var ident = String(body.username || body.phone || '').trim();
+    var pNorm = normPhone(ident);
+    var u = db.users.find(function (x) { return x.username.toLowerCase() === ident.toLowerCase() || (x.phone && x.phone === pNorm); });
+    if (!u || u.pin !== String(body.pin || '').trim()) throw new Error('Galat Number ya PIN!');
+    if (!u.active) throw new Error('Account Owner ne band kar diya hai.');
+    return { token: 'local_' + u.id, user: { id: u.id, username: u.username, phone: u.phone, name: u.name, role: u.role, stall_id: u.stall_id }, stalls: stallsFor(u) };
+  }
+  if (pathOnly === '/api/auth/logout') return { ok: true };
+  var me = getAuthUser();
+  if (!me) throw new Error('Session expired. Dobara login karein.');
+  if (pathOnly === '/api/auth/me') return { user: { id: me.id, username: me.username, phone: me.phone, name: me.name, role: me.role, stall_id: me.stall_id }, stalls: stallsFor(me) };
+  if (pathOnly === '/api/auth/change-pin' && method === 'POST') {
+    if (me.pin !== String(body.oldPin || '').trim()) throw new Error('Purana PIN galat hai.');
+    me.pin = String(body.newPin || '').trim();
+    saveLocalDB(db); return { ok: true };
+  }
+  if (pathOnly === '/api/stalls' && method === 'GET') return { stalls: stallsFor(me) };
+  if (pathOnly === '/api/stalls' && method === 'POST') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    var st = { id: 'stall_' + Date.now().toString(36), name: body.name, location: '', active: 1 };
+    db.stalls.push(st); saveLocalDB(db); return { stall: st };
+  }
+  if (pathOnly === '/api/staff' && method === 'GET') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    return { users: db.users.map(function (u) {
+      var s = db.stalls.find(function (x) { return x.id === u.stall_id; });
+      return Object.assign({}, u, { stall_name: s ? s.name : '—' });
+    }) };
+  }
+  if (pathOnly === '/api/staff' && method === 'POST') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    var ph = normPhone(body.phone || body.username || '');
+    if (db.users.some(function (x) { return x.phone === ph || x.username === ph; })) throw new Error('Yeh Mobile Number pehle se maujood hai.');
+    var nu = { id: 'staff_' + Date.now().toString(36), username: ph, phone: ph, name: body.name, role: 'staff', pin: String(body.pin), stall_id: body.stall_id, monthly_salary: parseInt(body.monthly_salary || '0', 10) || 0, active: 1 };
+    db.users.push(nu); saveLocalDB(db); return { ok: true, id: nu.id };
+  }
+  if (pathOnly.indexOf('/api/staff/') === 0 && method === 'PATCH') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    var tid = pathOnly.split('/').pop();
+    var tu = db.users.find(function (x) { return x.id === tid; });
+    if (!tu) throw new Error('Staff not found');
+    if (body.active !== undefined) tu.active = body.active ? 1 : 0;
+    if (body.pin) tu.pin = String(body.pin);
+    if (body.monthly_salary !== undefined) tu.monthly_salary = parseInt(body.monthly_salary, 10) || 0;
+    if (body.stall_id !== undefined) tu.stall_id = body.stall_id;
+    saveLocalDB(db); return { ok: true };
+  }
+  if (pathOnly === '/api/salary/summary') {
+    var m = qs.get('month') || nowM();
+    var list = me.role === 'owner' ? db.users.filter(function (x) { return x.role === 'staff'; }) : [me];
+    var recs = list.map(function (u) {
+      var txs = (db.salary_txs || []).filter(function (t) { return t.user_id === u.id && t.month === m; });
+      var adv = txs.filter(function (t) { return t.type === 'advance'; }).reduce(function (s, t) { return s + t.amount; }, 0);
+      var paid = txs.filter(function (t) { return t.type === 'salary_paid'; }).reduce(function (s, t) { return s + t.amount; }, 0);
+      var base = u.monthly_salary || 0;
+      var stObj = db.stalls.find(function (x) { return x.id === u.stall_id; });
+      return { user_id: u.id, name: u.name, phone: u.phone || u.username, stall_name: stObj ? stObj.name : '—', active: u.active, month: m, monthly_salary: base, total_advance: adv, total_paid: paid, pending_salary: base - adv - paid, transactions: txs };
+    });
+    return { month: m, records: recs };
+  }
+  if (pathOnly === '/api/salary/set' && method === 'POST') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    var su = db.users.find(function (x) { return x.id === body.user_id; });
+    if (su) su.monthly_salary = parseInt(body.monthly_salary || '0', 10) || 0;
+    saveLocalDB(db); return { ok: true };
+  }
+  if (pathOnly === '/api/salary/tx' && method === 'POST') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    db.salary_txs = db.salary_txs || [];
+    db.salary_txs.unshift({ id: 'sal_' + Date.now().toString(36), user_id: body.user_id, type: body.type, amount: parseInt(body.amount, 10) || 0, note: body.note || '', date: body.date || today(), month: body.month || (body.date || today()).slice(0, 7) });
+    saveLocalDB(db); return { ok: true };
+  }
+  if (pathOnly.indexOf('/api/salary/tx/') === 0 && method === 'DELETE') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    var delId = pathOnly.split('/').pop();
+    db.salary_txs = (db.salary_txs || []).filter(function (t) { return t.id !== delId; });
+    saveLocalDB(db); return { ok: true };
+  }
+  if (pathOnly === '/api/data' && method === 'GET') {
+    var sid = qs.get('stall_id') || me.stall_id || 'stall_1';
+    if (me.role !== 'owner' && sid !== me.stall_id) throw new Error('Access denied');
+    return { data: db.stall_data[sid] || {} };
+  }
+  if (pathOnly === '/api/data' && method === 'PUT') {
+    var wsid = body.stall_id || me.stall_id;
+    if (me.role !== 'owner' && wsid !== me.stall_id) throw new Error('Access denied');
+    db.stall_data[wsid] = body.data || {};
+    if (body.action) {
+      db.activity.unshift({ stall_id: wsid, user_name: me.name, action: body.action, details: body.details || '', created_at: new Date().toISOString().replace('T', ' ').slice(0, 19) });
+      db.activity = db.activity.slice(0, 50);
+    }
+    saveLocalDB(db); return { ok: true };
+  }
+  if (pathOnly === '/api/owner/overview') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    var df = qs.get('date') || today();
+    var sum = db.stalls.map(function (s) {
+      var d = db.stall_data[s.id] || {};
+      var dayB = (d.bills || []).filter(function (b) { return b.date === df && !b.isComp; });
+      var dayE = (d.expenses || []).filter(function (e) { return e.date === df; });
+      var sale = dayB.reduce(function (a, b) { return a + (b.total || 0); }, 0);
+      var cash = dayB.filter(function (b) { return b.pay === 1; }).reduce(function (a, b) { return a + (b.total || 0); }, 0);
+      var exp = dayE.reduce(function (a, e) { return a + (e.amount || 0); }, 0);
+      return { stall_id: s.id, stall_name: s.name, bills_count: dayB.length, sale: sale, cash: cash, expense: exp, wallet_balance: (d.cashWallet && d.cashWallet.balance) || 0 };
+    });
+    return { date: df, stalls: sum, activity: db.activity || [] };
+  }
+  if (pathOnly === '/api/restore' && method === 'POST') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    db.stall_data[body.stall_id] = body.backup || {};
+    saveLocalDB(db); return { ok: true };
+  }
+  return { ok: true };
+}
+
 async function api(url, opts) {
   opts = opts || {};
+  if (!isCloudMode()) {
+    return localApi(url, opts);
+  }
   var headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
   if (authToken) headers['Authorization'] = 'Bearer ' + authToken;
   var fullUrl = url.indexOf('http') === 0 ? url : (API_BASE + url);
@@ -793,23 +980,18 @@ function ss(id){
 // AUTH & MULTI-STALL
 // ═══════════════════════════════════════
 async function doLogin() {
-  var srvInput = document.getElementById('auth-srv');
-  if (srvInput && srvInput.value.trim()) {
-    API_BASE = srvInput.value.trim().replace(/\/+$/, '');
-    localStorage.setItem('hnc_server_url', API_BASE);
-  }
   var username = (document.getElementById('auth-user').value || '').trim();
   var pin = (document.getElementById('auth-pin').value || '').trim();
   var err = document.getElementById('auth-err');
   var btn = document.getElementById('auth-btn');
   if (!username || !pin) {
-    err.textContent = 'Username aur PIN dono darj karein!';
+    err.textContent = 'Mobile Number aur PIN dono darj karein!';
     err.style.display = 'block';
     return;
   }
   err.style.display = 'none';
   btn.disabled = true;
-  btn.textContent = '⏳ Logging in...';
+  btn.textContent = '⏳ Signing in...';
   try {
     var res = await api('/api/auth/login', {
       method: 'POST',
@@ -829,7 +1011,7 @@ async function doLogin() {
     err.style.display = 'block';
   } finally {
     btn.disabled = false;
-    btn.textContent = '☁️ Cloud Login Karo';
+    btn.textContent = 'Sign In →';
   }
 }
 
@@ -880,8 +1062,9 @@ async function refreshFromCloud() {
   await loadAll();
   updateHdr();
   if (curTab === 'admin') renderAdminPanel();
+  else if (curTab === 'salary') renderSalaryPanel();
   else goTab(curTab);
-  toast('☁️ Data Synced!');
+  toast(isCloudMode() ? '☁️ Data Synced!' : '📱 Refreshed!');
 }
 
 async function startApp() {
@@ -890,11 +1073,12 @@ async function startApp() {
   branchName = st ? st.name : 'Hot n Cool Bites';
 
   document.getElementById('nb-admin').style.display = currentUser.role === 'owner' ? 'flex' : 'none';
+  document.getElementById('nb-salary').style.display = currentUser.role === 'staff' ? 'flex' : 'none';
   populateStallSwitcher();
 
   await loadAll();
   document.getElementById('hdr-logo').textContent = '🌭❄️ ' + branchName;
-  setSyncStatus('☁️ Cloud Synced', '#4ade80');
+  setSyncStatus(isCloudMode() ? '☁️ Cloud Synced' : '📱 Local Mode', isCloudMode() ? '#4ade80' : '#fbbf24');
 
   document.getElementById('rep-m').value = nowM();
   var todayVal = today();
@@ -913,7 +1097,7 @@ async function startApp() {
 
   clearInterval(_pollTimer);
   _pollTimer = setInterval(async function () {
-    if (!authToken || _isSyncing) return;
+    if (!authToken || _isSyncing || !isCloudMode()) return;
     try {
       await loadAll();
       updateHdr();
@@ -949,7 +1133,7 @@ function updateHdr(){
 // ═══════════════════════════════════════
 // TABS
 // ═══════════════════════════════════════
-var TABS=['dash','bill','stock','kharcha','check','wallet','khareed','report','admin'];
+var TABS=['dash','bill','stock','kharcha','check','wallet','khareed','report','admin','salary'];
 function goTab(t){
   for(var i=0;i<TABS.length;i++){
     var pnl = document.getElementById('pnl-'+TABS[i]);
@@ -971,10 +1155,56 @@ function goTab(t){
   else if(t==='khareed'){renderRpGrid();renderRpSummary();renderRpHist();initMonthSel();}
   else if(t==='report') renderReport();
   else if(t==='admin') renderAdminPanel();
+  else if(t==='salary') renderSalaryPanel();
 }
 
 // ═══════════════════════════════════════
-// OWNER ADMIN PANEL (STAFF & STALLS)
+// STAFF PRIVATE SALARY PANEL
+// ═══════════════════════════════════════
+var salMonth = nowM();
+async function renderSalaryPanel() {
+  var body = document.getElementById('salary-body');
+  body.innerHTML = '<div class="card"><div class="empty">⏳ Loading Salary...</div></div>';
+  try {
+    var res = await api('/api/salary/summary?month=' + encodeURIComponent(salMonth));
+    var rec = (res.records && res.records[0]) || null;
+    if (!rec) {
+      body.innerHTML = '<div class="card"><div class="empty">Salary record nahi mila.</div></div>';
+      return;
+    }
+    var h = '';
+    h += '<div class="card" style="background:linear-gradient(135deg,#0f172a,#1e3a5f);color:#fff">';
+    h += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">';
+    h += '<div class="card-t" style="color:#fbbf24;margin:0">💼 Meri Salary (' + rec.name + ')</div>';
+    h += '<input type="month" value="' + salMonth + '" onchange="salMonth=this.value;renderSalaryPanel()" style="width:auto;padding:4px 8px;font-size:11px;border-radius:7px;background:#1e293b;color:#fff;border:1px solid #334155">';
+    h += '</div>';
+    h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">';
+    h += '<div style="background:rgba(255,255,255,.08);padding:10px;border-radius:9px"><div style="font-size:10px;color:#94a3b8">MONTHLY SALARY</div><div style="font-size:18px;font-weight:900;color:#fff">Rs.' + fmt(rec.monthly_salary) + '</div></div>';
+    h += '<div style="background:rgba(255,255,255,.08);padding:10px;border-radius:9px"><div style="font-size:10px;color:#94a3b8">ADVANCE LIYA</div><div style="font-size:18px;font-weight:900;color:#fbbf24">Rs.' + fmt(rec.total_advance) + '</div></div>';
+    h += '<div style="background:rgba(255,255,255,.08);padding:10px;border-radius:9px"><div style="font-size:10px;color:#94a3b8">SALARY MIL GAYI</div><div style="font-size:18px;font-weight:900;color:#60a5fa">Rs.' + fmt(rec.total_paid) + '</div></div>';
+    h += '<div style="background:rgba(255,255,255,.08);padding:10px;border-radius:9px"><div style="font-size:10px;color:#94a3b8">PENDING BAAQI</div><div style="font-size:18px;font-weight:900;color:' + (rec.pending_salary >= 0 ? '#4ade80' : '#f87171') + '">Rs.' + fmt(rec.pending_salary) + '</div></div>';
+    h += '</div></div>';
+
+    h += '<div class="card"><div class="card-t">📜 Is Mahine Ki History</div>';
+    if (!rec.transactions || !rec.transactions.length) {
+      h += '<div class="empty">Is mahine koi advance ya payment entry nahi hai.</div>';
+    } else {
+      h += '<div class="tw"><table><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>Note</th></tr></thead><tbody>';
+      rec.transactions.forEach(function (t) {
+        var lbl = t.type === 'advance' ? '<span class="chip cy">Advance</span>' : '<span class="chip cg">Salary Paid</span>';
+        h += '<tr><td>' + fmtD(t.date) + '</td><td>' + lbl + '</td><td style="font-weight:800">Rs.' + fmt(t.amount) + '</td><td style="font-size:11px;color:#64748b">' + (t.note || '—') + '</td></tr>';
+      });
+      h += '</tbody></table></div>';
+    }
+    h += '</div>';
+    body.innerHTML = h;
+  } catch (e) {
+    body.innerHTML = '<div class="card"><div class="empty">Error: ' + e.message + '</div></div>';
+  }
+}
+
+// ═══════════════════════════════════════
+// OWNER ADMIN PANEL (STAFF, SALARY & STALLS)
 // ═══════════════════════════════════════
 async function renderAdminPanel() {
   var body = document.getElementById('admin-body');
@@ -984,13 +1214,17 @@ async function renderAdminPanel() {
   }
   body.innerHTML = '<div class="card"><div class="empty">⏳ Loading Stalls & Staff...</div></div>';
   try {
-    var [ov, stRes, staffRes] = await Promise.all([
+    var [ov, stRes, staffRes, salRes] = await Promise.all([
       api('/api/owner/overview?date=' + today()),
       api('/api/stalls'),
-      api('/api/staff')
+      api('/api/staff'),
+      api('/api/salary/summary?month=' + encodeURIComponent(salMonth))
     ]);
     accessibleStalls = stRes.stalls || [];
     populateStallSwitcher();
+
+    var salByUser = {};
+    (salRes.records || []).forEach(function (r) { salByUser[r.user_id] = r; });
 
     var totalSale = 0, totalExp = 0, totalCash = 0, totalBills = 0;
     ov.stalls.forEach(function (s) {
@@ -1019,26 +1253,45 @@ async function renderAdminPanel() {
     h += '<div style="display:flex;gap:6px;margin-top:8px"><input type="text" id="new-stall-name" placeholder="Naya Stall Naam (e.g. Stall 3 - Johar Town)" style="flex:1"><button onclick="addNewStall()" class="btn b-or" style="width:auto;margin-top:0;padding:10px 14px">+ Stall</button></div>';
     h += '</div>';
 
-    // Staff Management
-    h += '<div class="card"><div class="card-t">👥 Staff Management (Access Control)</div>';
-    h += '<div class="info">Agar koi staff kaam chhod de to usay <b>Disable</b> kar dein — woh login nahi kar sakega aur sara purana record 100% safe rahega.</div>';
+    // Staff & Salary Management
+    h += '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div class="card-t" style="margin:0">👥 Staff &amp; Salary</div><input type="month" value="' + salMonth + '" onchange="salMonth=this.value;renderAdminPanel()" style="width:auto;padding:4px 8px;font-size:11px"></div>';
+    h += '<div class="info">Har staff apni salary/advance sirf khud dekh sakta hai — kisi doosre staff ki salary usay show nahi hogi.</div>';
     staffRes.users.forEach(function (u) {
       if (u.role === 'owner') return;
+      var sr = salByUser[u.id] || { monthly_salary: u.monthly_salary || 0, total_advance: 0, total_paid: 0, pending_salary: u.monthly_salary || 0, transactions: [] };
       var badge = u.active ? '<span class="chip cg">Active</span>' : '<span class="chip cr">Disabled</span>';
-      h += '<div style="border:1.5px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:8px">';
-      h += '<div style="display:flex;justify-content:space-between;align-items:center"><div><b>' + u.name + '</b> <span style="font-size:11px;color:#64748b">(@' + u.username + ')</span></div>' + badge + '</div>';
-      h += '<div style="font-size:11px;color:#475569;margin:4px 0 8px">Stall: <b>' + (u.stall_name || '—') + '</b></div>';
-      h += '<div style="display:flex;gap:6px;flex-wrap:wrap">';
-      h += '<button onclick="toggleStaffActive(\'' + u.id + '\',' + (u.active ? 0 : 1) + ')" style="padding:5px 10px;border-radius:7px;border:none;font-size:11px;font-weight:800;cursor:pointer;background:' + (u.active ? '#fee2e2;color:#dc2626' : '#dcfce7;color:#15803d') + '">' + (u.active ? '🚫 Disable Staff' : '✅ Enable Staff') + '</button>';
-      h += '<button onclick="resetStaffPin(\'' + u.id + '\',\'' + u.name + '\')" style="padding:5px 10px;border-radius:7px;border:1px solid #cbd5e1;background:#f8fafc;font-size:11px;font-weight:800;cursor:pointer">🔑 PIN Badlo</button>';
-      h += '</div></div>';
+      h += '<div style="border:1.5px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:9px">';
+      h += '<div style="display:flex;justify-content:space-between;align-items:center"><div><b>' + u.name + '</b> <span style="font-size:11px;color:#64748b">📱 ' + (u.phone || u.username) + '</span></div>' + badge + '</div>';
+      h += '<div style="font-size:11px;color:#475569;margin:3px 0 7px">Stall: <b>' + (u.stall_name || '—') + '</b></div>';
+      h += '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:#f8fafc;border-radius:8px;padding:7px;margin-bottom:8px;text-align:center">';
+      h += '<div><div style="font-size:9px;color:#64748b;font-weight:700">SALARY</div><div style="font-size:12px;font-weight:900">Rs.' + fmt(sr.monthly_salary) + '</div></div>';
+      h += '<div><div style="font-size:9px;color:#64748b;font-weight:700">ADVANCE</div><div style="font-size:12px;font-weight:900;color:#d97706">Rs.' + fmt(sr.total_advance) + '</div></div>';
+      h += '<div><div style="font-size:9px;color:#64748b;font-weight:700">PAID</div><div style="font-size:12px;font-weight:900;color:#2563eb">Rs.' + fmt(sr.total_paid) + '</div></div>';
+      h += '<div><div style="font-size:9px;color:#64748b;font-weight:700">PENDING</div><div style="font-size:12px;font-weight:900;color:#15803d">Rs.' + fmt(sr.pending_salary) + '</div></div>';
+      h += '</div>';
+      h += '<div style="display:flex;gap:5px;flex-wrap:wrap">';
+      h += '<button onclick="addSalaryTx(\'' + u.id + '\',\'' + u.name + '\',\'advance\')" style="padding:5px 9px;border-radius:7px;border:none;background:#fef3c7;color:#92400e;font-size:11px;font-weight:800;cursor:pointer">💵 Advance</button>';
+      h += '<button onclick="addSalaryTx(\'' + u.id + '\',\'' + u.name + '\',\'salary_paid\')" style="padding:5px 9px;border-radius:7px;border:none;background:#dcfce7;color:#15803d;font-size:11px;font-weight:800;cursor:pointer">✅ Pay Salary</button>';
+      h += '<button onclick="setStaffSalary(\'' + u.id + '\',\'' + u.name + '\',' + sr.monthly_salary + ')" style="padding:5px 9px;border-radius:7px;border:1px solid #cbd5e1;background:#f8fafc;font-size:11px;font-weight:800;cursor:pointer">✏️ Salary</button>';
+      h += '<button onclick="toggleStaffActive(\'' + u.id + '\',' + (u.active ? 0 : 1) + ')" style="padding:5px 9px;border-radius:7px;border:none;font-size:11px;font-weight:800;cursor:pointer;background:' + (u.active ? '#fee2e2;color:#dc2626' : '#dcfce7;color:#15803d') + '">' + (u.active ? '🚫 Disable' : '✅ Enable') + '</button>';
+      h += '<button onclick="resetStaffPin(\'' + u.id + '\',\'' + u.name + '\')" style="padding:5px 9px;border-radius:7px;border:1px solid #cbd5e1;background:#f8fafc;font-size:11px;font-weight:800;cursor:pointer">🔑 PIN</button>';
+      h += '</div>';
+      if (sr.transactions && sr.transactions.length) {
+        h += '<div style="margin-top:7px;border-top:1px solid #f1f5f9;padding-top:6px;font-size:11px;color:#475569">';
+        sr.transactions.slice(0, 4).forEach(function (t) {
+          h += '<div style="display:flex;justify-content:space-between;align-items:center;padding:2px 0"><span>' + fmtD(t.date) + ' · ' + (t.type === 'advance' ? 'Advance' : 'Paid') + (t.note ? ' (' + t.note + ')' : '') + '</span><span><b>Rs.' + fmt(t.amount) + '</b> <button onclick="delSalaryTx(\'' + t.id + '\')" style="border:none;background:none;color:#dc2626;cursor:pointer;font-size:11px">✕</button></span></div>';
+        });
+        h += '</div>';
+      }
+      h += '</div>';
     });
 
     // Add New Staff Form
     h += '<div style="border-top:1.5px dashed #cbd5e1;margin-top:10px;padding-top:10px">';
     h += '<div class="lbl">➕ Naya Staff Add Karo</div>';
-    h += '<div class="r2"><input type="text" id="ns-name" placeholder="Staff Naam (e.g. Ali)"><input type="text" id="ns-user" placeholder="Username (e.g. ali1)" autocapitalize="none"></div>';
-    h += '<div class="r2" style="margin-top:7px"><input type="number" id="ns-pin" placeholder="PIN (4+ digits)"><select id="ns-stall">';
+    h += '<div class="r2"><input type="text" id="ns-name" placeholder="Staff Naam (e.g. Ali)"><input type="tel" id="ns-phone" placeholder="Mobile (03001234567)"></div>';
+    h += '<div class="r2" style="margin-top:7px"><input type="number" id="ns-salary" placeholder="Monthly Salary (e.g. 25000)"><input type="number" id="ns-pin" placeholder="PIN (4+ digits)"></div>';
+    h += '<div style="margin-top:7px"><select id="ns-stall">';
     accessibleStalls.forEach(function (s) {
       h += '<option value="' + s.id + '">' + s.name + '</option>';
     });
@@ -1068,6 +1321,41 @@ async function renderAdminPanel() {
   } catch (e) {
     body.innerHTML = '<div class="card"><div class="empty">Error: ' + e.message + '</div></div>';
   }
+}
+
+async function setStaffSalary(uid, name, curSal) {
+  var val = prompt(name + ' ki Monthly Salary (Rs.):', curSal || 25000);
+  if (val === null) return;
+  var amt = parseInt(val, 10);
+  if (isNaN(amt) || amt < 0) return toast('Sahi amount likho!', 'err');
+  try {
+    await api('/api/salary/set', { method: 'POST', body: JSON.stringify({ user_id: uid, monthly_salary: amt }) });
+    toast('✅ Salary update ho gayi!');
+    renderAdminPanel();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function addSalaryTx(uid, name, type) {
+  var label = type === 'advance' ? 'Advance' : 'Salary Payment';
+  var val = prompt(name + ' ko ' + label + ' kitna diya (Rs.)?');
+  if (!val) return;
+  var amt = parseInt(val, 10);
+  if (!amt || amt < 1) return toast('Sahi amount likho!', 'err');
+  var note = prompt('Note (optional, jaise Cash / JazzCash):') || '';
+  try {
+    await api('/api/salary/tx', { method: 'POST', body: JSON.stringify({ user_id: uid, type: type, amount: amt, note: note, date: today(), month: salMonth }) });
+    toast('✅ ' + label + ' save ho gaya!');
+    renderAdminPanel();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function delSalaryTx(id) {
+  if (!confirm('Yeh salary/advance entry delete karein?')) return;
+  try {
+    await api('/api/salary/tx/' + id, { method: 'DELETE' });
+    toast('🗑 Entry delete ho gayi');
+    renderAdminPanel();
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 async function addNewStall() {
@@ -2446,7 +2734,7 @@ function downloadAppFile(){
   toast('✅ File download ho gayi!');
 }
 function exportBkp(){
-  if(authToken && currentStallId){
+  if(isCloudMode() && authToken && currentStallId){
     window.location.href=API_BASE+'/api/backup?stall_id='+encodeURIComponent(currentStallId)+'&token='+encodeURIComponent(authToken);
     toast('✅ Cloud Backup download ho raha hai!');
     document.getElementById('bkp-modal').classList.remove('on');
@@ -2497,13 +2785,6 @@ function resetDisplay(){
 // INIT
 // ═══════════════════════════════════════
 (async function(){
-  var isAppShell = (location.protocol === 'capacitor:' || location.protocol === 'file:' || location.hostname === 'localhost');
-  if (isAppShell) {
-    var wrap = document.getElementById('srv-url-wrap');
-    var inp = document.getElementById('auth-srv');
-    if (wrap) wrap.style.display = 'block';
-    if (inp && API_BASE) inp.value = API_BASE;
-  }
   if(authToken){
     try{
       var res=await api('/api/auth/me');
