@@ -119,28 +119,53 @@ tr:last-child td{border-bottom:none}
 
 <!-- AUTH SCREEN -->
 <div id="scr-auth" class="scr on">
-  <div class="aw">
-    <div class="alogo">🌭❄️</div>
-    <div class="atitle">Hot n Cool Bites</div>
-    <div class="asub">☁️ Cloud Multi-Stall Manager</div>
-    <div class="acard">
-      <div class="acard-t">🔐 Account Login</div>
-      <div class="flbl">Username</div>
-      <input type="text" id="auth-user" placeholder="e.g. admin ya staff1" autocapitalize="none" autocomplete="username">
-      <div class="flbl">PIN Code</div>
-      <input type="password" id="auth-pin" inputmode="numeric" placeholder="e.g. 1234" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
-      <div id="auth-err" class="aerr"></div>
-      <button class="btn b-or" id="auth-btn" onclick="doLogin()">☁️ Cloud Login Karo</button>
-    </div>
-    <div class="recov" style="border-color:#38bdf8">
-      <div class="recov-t" style="color:#38bdf8">ℹ️ Default Login Details (Pehli Dafa)</div>
-      <div class="recov-b" style="color:#cbd5e1;margin-bottom:0">
-        <b>Owner:</b> username <code style="color:#fbbf24">admin</code> | PIN <code style="color:#fbbf24">1234</code><br>
-        <b>Stall 1 Staff:</b> <code style="color:#fbbf24">staff1</code> | PIN <code style="color:#fbbf24">1111</code><br>
-        <b>Stall 2 Staff:</b> <code style="color:#fbbf24">staff2</code> | PIN <code style="color:#fbbf24">2222</code><br>
-        <span style="font-size:10px;color:#94a3b8">Login ke baad Owner "Staff" tab se PIN aur Staff badal sakta hai.</span>
+  <div class="aw" style="position:relative">
+    <button onclick="openSrvModal()" style="position:absolute;top:16px;right:16px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);color:#cbd5e1;padding:6px 11px;border-radius:20px;font-size:11px;font-weight:700;cursor:pointer;font-family:inherit">⚙️ Cloud</button>
+    <div style="width:68px;height:68px;border-radius:20px;background:linear-gradient(135deg,#f97316,#ea580c);display:flex;align-items:center;justify-content:center;font-size:34px;box-shadow:0 10px 25px rgba(249,115,22,.35);margin-bottom:14px">🌭</div>
+    <div class="atitle" style="font-size:24px;letter-spacing:-.3px">Hot n Cool Bites</div>
+    <div class="asub" style="color:#94a3b8;margin-bottom:22px">Multi-Stall POS &amp; Staff Manager</div>
+    <div class="acard" style="box-shadow:0 20px 40px rgba(0,0,0,.35);padding:22px">
+      <div id="auth-signin-box">
+        <div class="acard-t" style="font-size:16px;color:#0f172a;margin-bottom:14px">Sign In</div>
+        <div class="flbl">📱 Mobile Number</div>
+        <input type="tel" id="auth-user" inputmode="tel" placeholder="0300-1234567" autocapitalize="none" autocomplete="tel">
+        <div class="flbl">🔒 PIN Code</div>
+        <input type="password" id="auth-pin" inputmode="numeric" placeholder="••••" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
+        <div id="auth-err" class="aerr"></div>
+        <button class="btn b-or" id="auth-btn" onclick="doLogin()" style="margin-top:14px;padding:14px;font-size:15px">Sign In →</button>
+        <div style="text-align:center;margin-top:12px">
+          <button type="button" onclick="toggleAuthMode(1)" style="background:none;border:none;color:#ea580c;font-size:12px;font-weight:800;cursor:pointer;font-family:inherit">Pehli dafa? Apna Number &amp; PIN Set Karein</button>
+        </div>
+      </div>
+      <div id="auth-setup-box" style="display:none">
+        <div class="acard-t" style="font-size:16px;color:#0f172a;margin-bottom:14px">Owner Account Setup</div>
+        <div class="flbl">👤 Apna Naam</div>
+        <input type="text" id="set-name" placeholder="e.g. Adnan">
+        <div class="flbl">📱 Apna Mobile Number</div>
+        <input type="tel" id="set-phone" inputmode="tel" placeholder="0300-1234567">
+        <div class="flbl">🔒 4+ Digit PIN Banayein</div>
+        <input type="password" id="set-pin" inputmode="numeric" placeholder="••••">
+        <div id="set-err" class="aerr"></div>
+        <button class="btn b-gr" onclick="doOwnerSetup()" style="margin-top:14px;padding:14px;font-size:15px">✅ Account Banayein &amp; Shuru Karein</button>
+        <div style="text-align:center;margin-top:12px">
+          <button type="button" onclick="toggleAuthMode(0)" style="background:none;border:none;color:#64748b;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">← Wapas Sign In par jayein</button>
+        </div>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- CLOUD SERVER SETTINGS MODAL -->
+<div class="modal-bg" id="srv-modal">
+  <div class="modal">
+    <div class="modal-t">☁️ Cloud Server Settings</div>
+    <div style="font-size:12px;color:#64748b;margin-bottom:10px;line-height:1.5">
+      Sabhi mobiles par live sync ke liye apna Cloud Server URL daalein (jaise <code>https://your-app.onrender.com</code>). Agar khali chhodein to app is phone par offline chalega.
+    </div>
+    <div class="lbl">Cloud Server URL</div>
+    <input type="url" id="srv-url-inp" placeholder="https://hot-n-cool-bites.onrender.com" autocapitalize="none">
+    <button class="btn b-or" onclick="saveSrvUrl()">✅ Save Karein</button>
+    <button class="btn b-sl" style="margin-top:6px" onclick="document.getElementById('srv-modal').classList.remove('on')">Band Karein</button>
   </div>
 </div>
 
@@ -700,6 +725,17 @@ function localApi(url, opts) {
     return u.role === 'owner' ? db.stalls.filter(function (s) { return s.active; }) : db.stalls.filter(function (s) { return s.id === u.stall_id && s.active; });
   }
 
+  if (pathOnly === '/api/auth/setup-owner' && method === 'POST') {
+    var owner = db.users.find(function (x) { return x.id === 'owner_1' && x.role === 'owner'; });
+    if (!owner || owner.phone !== '03000000000') throw new Error('Owner account pehle se set hai — Sign In karein.');
+    var phO = normPhone(body.phone || '');
+    if (!body.name || phO.length < 7 || String(body.pin || '').trim().length < 4) throw new Error('Naam, sahi Mobile Number aur 4+ digit PIN darj karein.');
+    owner.name = String(body.name).trim();
+    owner.phone = phO;
+    owner.pin = String(body.pin).trim();
+    saveLocalDB(db);
+    return { token: 'local_' + owner.id, user: { id: owner.id, username: owner.username, phone: owner.phone, name: owner.name, role: owner.role, stall_id: owner.stall_id }, stalls: stallsFor(owner) };
+  }
   if (pathOnly === '/api/auth/login' && method === 'POST') {
     var ident = String(body.username || body.phone || '').trim();
     var pNorm = normPhone(ident);
@@ -979,6 +1015,41 @@ function ss(id){
 // ═══════════════════════════════════════
 // AUTH & MULTI-STALL
 // ═══════════════════════════════════════
+function toggleAuthMode(showSetup) {
+  document.getElementById('auth-signin-box').style.display = showSetup ? 'none' : 'block';
+  document.getElementById('auth-setup-box').style.display = showSetup ? 'block' : 'none';
+}
+
+async function doOwnerSetup() {
+  var name = (document.getElementById('set-name').value || '').trim();
+  var phone = (document.getElementById('set-phone').value || '').trim();
+  var pin = (document.getElementById('set-pin').value || '').trim();
+  var err = document.getElementById('set-err');
+  if (!name || phone.length < 7 || pin.length < 4) {
+    err.textContent = 'Naam, Mobile Number aur 4+ digit PIN darj karein!';
+    err.style.display = 'block';
+    return;
+  }
+  err.style.display = 'none';
+  try {
+    var res = await api('/api/auth/setup-owner', {
+      method: 'POST',
+      body: JSON.stringify({ name: name, phone: phone, pin: pin })
+    });
+    authToken = res.token;
+    currentUser = res.user;
+    accessibleStalls = res.stalls || [];
+    localStorage.setItem('hnc_token', authToken);
+    currentStallId = accessibleStalls[0] ? accessibleStalls[0].id : 'stall_1';
+    localStorage.setItem('hnc_stall_id', currentStallId);
+    toast('✅ Owner account tayyar hai!');
+    await startApp();
+  } catch (e) {
+    err.textContent = e.message || 'Setup fail ho gaya';
+    err.style.display = 'block';
+  }
+}
+
 async function doLogin() {
   var username = (document.getElementById('auth-user').value || '').trim();
   var pin = (document.getElementById('auth-pin').value || '').trim();

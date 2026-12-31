@@ -265,6 +265,31 @@ app.get('/api/health', (req, res) => {
   res.json({ ok: true, time: new Date().toISOString() });
 });
 
+app.post('/api/auth/setup-owner', (req, res) => {
+  const owner = db.prepare("SELECT * FROM users WHERE id = 'owner_1' AND role = 'owner'").get();
+  if (!owner || owner.phone !== '03000000000') {
+    return res.status(400).json({ error: 'Owner account pehle se set hai — Sign In karein.' });
+  }
+  const name = String(req.body.name || '').trim();
+  const phone = normalizePhone(req.body.phone || '');
+  const pin = String(req.body.pin || '').trim();
+  if (!name || phone.length < 7 || pin.length < 4) {
+    return res.status(400).json({ error: 'Naam, sahi Mobile Number aur 4+ digit PIN darj karein.' });
+  }
+  db.prepare('UPDATE users SET name = ?, phone = ?, pin_hash = ? WHERE id = ?')
+    .run(name, phone, hashPin(pin), owner.id);
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(token, owner.id, expiresAt);
+  const stalls = getAccessibleStalls(owner);
+  logActivity(null, { id: owner.id, name }, 'SETUP_OWNER', `Owner set phone ${phone}`);
+  res.json({
+    token,
+    user: { id: owner.id, username: owner.username, phone, name, role: 'owner', stall_id: null },
+    stalls
+  });
+});
+
 app.post('/api/auth/login', (req, res) => {
   const rawIdent = String(req.body.username || req.body.phone || '').trim();
   const identLower = rawIdent.toLowerCase();
