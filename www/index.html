@@ -181,6 +181,7 @@ tr:last-child td{border-bottom:none}
         </div>
       </div>
       <div class="hdr-btns">
+        <button class="hbtn" id="hdr-workers-btn" style="display:none;background:rgba(249,115,22,.22);color:#fbbf24" onclick="goTab('admin')">👥 Workers</button>
         <button class="hbtn" onclick="refreshFromCloud()" title="Sync Now">🔄</button>
         <button class="hbtn" onclick="showBkp()">💾 Backup</button>
         <button class="hbtn" onclick="doLogout()">Exit</button>
@@ -410,6 +411,9 @@ tr:last-child td{border-bottom:none}
       <div><div class="lbl">Khareed Ki Date</div><input type="date" id="rp-entry-date"></div>
       <div><div class="lbl">&#160;</div><button class="btn b-sl" style="margin-top:0;font-size:11px" onclick="document.getElementById('rp-entry-date').value=today()">Aaj</button></div>
     </div>
+      <div style="margin-bottom:9px">
+        <input type="search" id="rp-search" placeholder="🔍 Item search karein (e.g. Cheese, Oil, Sugar)..." oninput="renderRpGrid()">
+      </div>
       <div class="igrid" id="rp-grid"></div>
       <div id="rp-cart-wrap" style="display:none;margin-top:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px">
@@ -469,7 +473,7 @@ tr:last-child td{border-bottom:none}
     <button class="nb" onclick="goTab('wallet')"><span class="ni">💰</span>Wallet</button>
     <button class="nb" onclick="goTab('khareed')"><span class="ni">🛒</span>Khareed</button>
     <button class="nb" onclick="goTab('report')"><span class="ni">📅</span>Report</button>
-    <button class="nb" id="nb-admin" style="display:none" onclick="goTab('admin')"><span class="ni">👥</span>Staff</button>
+    <button class="nb" id="nb-admin" style="display:none" onclick="goTab('admin')"><span class="ni">👥</span>Workers</button>
     <button class="nb" id="nb-salary" style="display:none" onclick="goTab('salary')"><span class="ni">💼</span>Salary</button>
   </div>
 </div>
@@ -1163,6 +1167,7 @@ async function startApp() {
   branchName = st ? st.name : 'Hot n Cool Bites';
 
   document.getElementById('nb-admin').style.display = currentUser.role === 'owner' ? 'flex' : 'none';
+  document.getElementById('hdr-workers-btn').style.display = currentUser.role === 'owner' ? 'inline-block' : 'none';
   document.getElementById('nb-salary').style.display = currentUser.role === 'staff' ? 'flex' : 'none';
   populateStallSwitcher();
 
@@ -2138,12 +2143,25 @@ function addExp(){
 function renderExpHist(){
   var el=document.getElementById('ex-hist');
   if(!expenses.length){el.innerHTML='<div class="empty">Koi kharcha nahi.</div>';return;}
-  var h='<div class="tw"><table><thead><tr><th>Date</th><th>Cat</th><th>Desc</th><th>Amount</th></tr></thead><tbody>';
+  var h='<div class="tw"><table><thead><tr><th>Date</th><th>Cat</th><th>Desc</th><th>Amount</th><th>Del</th></tr></thead><tbody>';
   for(var i=0;i<Math.min(expenses.length,60);i++){
     var e=expenses[i];
-    h+='<tr><td>'+fmtD(e.date)+'<br><span style="font-size:10px;color:#94a3b8">'+e.time+'</span></td><td>'+e.cat+'</td><td>'+(e.desc||'—')+'</td><td style="font-weight:800;color:#ef4444">'+fmt(e.amount)+'</td></tr>';
+    h+='<tr><td>'+fmtD(e.date)+'<br><span style="font-size:10px;color:#94a3b8">'+e.time+'</span></td><td>'+e.cat+'</td><td>'+(e.desc||'—')+'</td><td style="font-weight:800;color:#ef4444">'+fmt(e.amount)+'</td><td><button onclick="delExp('+e.id+')" style="background:#fee2e2;border:none;color:#dc2626;padding:3px 7px;border-radius:6px;cursor:pointer;font-size:11px;font-weight:800">🗑</button></td></tr>';
   }
   el.innerHTML=h+'</tbody></table></div>';
+}
+function delExp(id){
+  var idx=-1;
+  for(var i=0;i<expenses.length;i++){if(expenses[i].id===id){idx=i;break;}}
+  if(idx<0)return;
+  var e=expenses[idx];
+  if(!confirm('Kharcha "'+e.cat+' Rs.'+fmt(e.amount)+'" delete karein?'))return;
+  expenses.splice(idx,1);
+  addToWallet(e.amount,'refund','Kharcha Delete: '+e.cat);
+  saveAll('DEL_EXP','Deleted expense Rs.'+e.amount);
+  updateHdr();
+  renderExpHist();
+  toast('🗑 Kharcha delete ho gaya!');
 }
 
 // ═══════════════════════════════════════
@@ -2280,9 +2298,14 @@ function renderWallet(){
 function renderRpGrid(){
   var el=document.getElementById('rp-grid');
   if(!el) return;
+  var qEl=document.getElementById('rp-search');
+  var q=qEl?(qEl.value||'').trim().toLowerCase():'';
   var h='';
+  var shown=0;
   for(var i=0;i<RAW_ITEMS.length;i++){
     var it=RAW_ITEMS[i];
+    if(q && it.toLowerCase().indexOf(q)<0) continue;
+    shown++;
     var inCart=null;
     for(var j=0;j<purchaseCart.length;j++) if(purchaseCart[j].item===it){inCart=purchaseCart[j];break;}
     h+='<button class="icard'+(inCart?' on':'')+'" onclick="openRpByIndex('+i+')">';
@@ -2292,6 +2315,7 @@ function renderRpGrid(){
     else h+='<div class="ic-s" style="color:#94a3b8">Tap</div>';
     h+='</button>';
   }
+  if(!shown) h='<div class="empty" style="grid-column:1/-1">Koi item nahi mila: "'+q+'"</div>';
   el.innerHTML=h;
 }
 function openRpByIndex(i){openRpPrice(RAW_ITEMS[i]);}
