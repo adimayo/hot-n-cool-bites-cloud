@@ -377,9 +377,14 @@ app.patch('/api/stalls/:id', authMiddleware, ownerOnly, (req, res) => {
   if (!stall) return res.status(404).json({ error: 'Stall not found' });
   const name = req.body.name !== undefined ? String(req.body.name).trim() : stall.name;
   const location = req.body.location !== undefined ? String(req.body.location).trim() : stall.location;
+  const active = req.body.active !== undefined ? (req.body.active ? 1 : 0) : stall.active;
   if (!name) return res.status(400).json({ error: 'Stall name cannot be empty' });
-  db.prepare('UPDATE stalls SET name = ?, location = ? WHERE id = ?').run(name, location, stall.id);
-  logActivity(stall.id, req.user, 'UPDATE_STALL', `Renamed stall to: ${name}`);
+  if (active === 0) {
+    const activeCount = db.prepare('SELECT COUNT(*) as c FROM stalls WHERE active = 1').get().c;
+    if (activeCount <= 1) return res.status(400).json({ error: 'Kam az kam ek branch active rehna zaroori hai.' });
+  }
+  db.prepare('UPDATE stalls SET name = ?, location = ?, active = ? WHERE id = ?').run(name, location, active, stall.id);
+  logActivity(stall.id, req.user, 'UPDATE_STALL', `Updated stall: ${name} (${location})`);
   res.json({ ok: true });
 });
 

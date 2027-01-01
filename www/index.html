@@ -760,8 +760,23 @@ function localApi(url, opts) {
   if (pathOnly === '/api/stalls' && method === 'GET') return { stalls: stallsFor(me) };
   if (pathOnly === '/api/stalls' && method === 'POST') {
     if (me.role !== 'owner') throw new Error('Owner access required');
-    var st = { id: 'stall_' + Date.now().toString(36), name: body.name, location: '', active: 1 };
+    var st = { id: 'stall_' + Date.now().toString(36), name: String(body.name || '').trim(), location: String(body.location || '').trim(), active: 1 };
     db.stalls.push(st); saveLocalDB(db); return { stall: st };
+  }
+  if (pathOnly.indexOf('/api/stalls/') === 0 && method === 'PATCH') {
+    if (me.role !== 'owner') throw new Error('Owner access required');
+    var stId = pathOnly.split('/').pop();
+    var stObj = db.stalls.find(function (x) { return x.id === stId; });
+    if (!stObj) throw new Error('Stall not found');
+    if (body.name !== undefined) stObj.name = String(body.name).trim() || stObj.name;
+    if (body.location !== undefined) stObj.location = String(body.location).trim();
+    if (body.active !== undefined) {
+      if (!body.active && db.stalls.filter(function (x) { return x.active; }).length <= 1) {
+        throw new Error('Kam az kam ek branch active rehna zaroori hai.');
+      }
+      stObj.active = body.active ? 1 : 0;
+    }
+    saveLocalDB(db); return { ok: true };
   }
   if (pathOnly === '/api/staff' && method === 'GET') {
     if (me.role !== 'owner') throw new Error('Owner access required');
@@ -837,14 +852,14 @@ function localApi(url, opts) {
   if (pathOnly === '/api/owner/overview') {
     if (me.role !== 'owner') throw new Error('Owner access required');
     var df = qs.get('date') || today();
-    var sum = db.stalls.map(function (s) {
+    var sum = db.stalls.filter(function (s) { return s.active; }).map(function (s) {
       var d = db.stall_data[s.id] || {};
       var dayB = (d.bills || []).filter(function (b) { return b.date === df && !b.isComp; });
       var dayE = (d.expenses || []).filter(function (e) { return e.date === df; });
       var sale = dayB.reduce(function (a, b) { return a + (b.total || 0); }, 0);
       var cash = dayB.filter(function (b) { return b.pay === 1; }).reduce(function (a, b) { return a + (b.total || 0); }, 0);
       var exp = dayE.reduce(function (a, e) { return a + (e.amount || 0); }, 0);
-      return { stall_id: s.id, stall_name: s.name, bills_count: dayB.length, sale: sale, cash: cash, expense: exp, wallet_balance: (d.cashWallet && d.cashWallet.balance) || 0 };
+      return { stall_id: s.id, stall_name: s.name, stall_location: s.location || '', bills_count: dayB.length, sale: sale, cash: cash, expense: exp, wallet_balance: (d.cashWallet && d.cashWallet.balance) || 0 };
     });
     return { date: df, stalls: sum, activity: db.activity || [] };
   }
@@ -1318,14 +1333,27 @@ async function renderAdminPanel() {
     h += '</div></div>';
 
     // Per Stall Breakdown
-    h += '<div class="card"><div class="card-t">📍 Har Stall Ki Aaj Ki Report</div>';
+    h += '<div class="card"><div class="card-t">📍 Branches / Shops (Edit &amp; Report)</div>';
     ov.stalls.forEach(function (s) {
+      var stObj = accessibleStalls.find(function (x) { return x.id === s.stall_id; }) || {};
+      var loc = stObj.location || s.stall_location || '';
+      var safeName = (s.stall_name || '').replace(/'/g, "\\'");
+      var safeLoc = loc.replace(/'/g, "\\'");
       h += '<div style="border:1.5px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:8px">';
-      h += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>' + s.stall_name + '</b><button onclick="switchStall(\'' + s.stall_id + '\');goTab(\'dash\')" style="background:#fff7ed;border:1px solid #f97316;color:#ea580c;padding:3px 8px;border-radius:7px;font-size:10px;font-weight:800;cursor:pointer">Open Stall</button></div>';
+      h += '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;margin-bottom:6px">';
+      h += '<div><b>' + s.stall_name + '</b>' + (loc ? '<div style="font-size:11px;color:#64748b">📌 ' + loc + '</div>' : '') + '</div>';
+      h += '<div style="display:flex;gap:4px;flex-shrink:0">';
+      h += '<button onclick="editStall(\'' + s.stall_id + '\',\'' + safeName + '\',\'' + safeLoc + '\')" style="background:#f1f5f9;border:1px solid #cbd5e1;color:#334155;padding:3px 7px;border-radius:7px;font-size:10px;font-weight:800;cursor:pointer">✏️ Edit</button>';
+      if (ov.stalls.length > 1) {
+        h += '<button onclick="removeStall(\'' + s.stall_id + '\',\'' + safeName + '\')" style="background:#fee2e2;border:none;color:#dc2626;padding:3px 7px;border-radius:7px;font-size:10px;font-weight:800;cursor:pointer">🗑</button>';
+      }
+      h += '<button onclick="switchStall(\'' + s.stall_id + '\');goTab(\'dash\')" style="background:#fff7ed;border:1px solid #f97316;color:#ea580c;padding:3px 8px;border-radius:7px;font-size:10px;font-weight:800;cursor:pointer">Open</button>';
+      h += '</div></div>';
       h += '<div style="font-size:12px;color:#475569">Sale: <b>Rs.' + fmt(s.sale) + '</b> | Bills: <b>' + s.bills_count + '</b> | Kharcha: <b style="color:#dc2626">Rs.' + fmt(s.expense) + '</b> | Wallet: <b style="color:#15803d">Rs.' + fmt(s.wallet_balance) + '</b></div>';
       h += '</div>';
     });
-    h += '<div style="display:flex;gap:6px;margin-top:8px"><input type="text" id="new-stall-name" placeholder="Naya Stall Naam (e.g. Stall 3 - Johar Town)" style="flex:1"><button onclick="addNewStall()" class="btn b-or" style="width:auto;margin-top:0;padding:10px 14px">+ Stall</button></div>';
+    h += '<div class="r2" style="margin-top:8px"><input type="text" id="new-stall-name" placeholder="Nayi Branch Naam"><input type="text" id="new-stall-loc" placeholder="Location (e.g. Johar Town)"></div>';
+    h += '<button onclick="addNewStall()" class="btn b-or" style="margin-top:7px">+ Nayi Branch / Shop Add Karein</button>';
     h += '</div>';
 
     // Staff & Salary Management
@@ -1435,10 +1463,43 @@ async function delSalaryTx(id) {
 
 async function addNewStall() {
   var name = (document.getElementById('new-stall-name').value || '').trim();
-  if (!name) return toast('Stall ka naam likho!', 'err');
+  var locEl = document.getElementById('new-stall-loc');
+  var location = locEl ? locEl.value.trim() : '';
+  if (!name) return toast('Branch / Shop ka naam likho!', 'err');
   try {
-    await api('/api/stalls', { method: 'POST', body: JSON.stringify({ name: name }) });
-    toast('✅ Naya Stall add ho gaya!');
+    await api('/api/stalls', { method: 'POST', body: JSON.stringify({ name: name, location: location }) });
+    toast('✅ Nayi Branch add ho gayi!');
+    renderAdminPanel();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function editStall(id, curName, curLoc) {
+  var newName = prompt('Branch / Shop ka naya naam:', curName || '');
+  if (newName === null) return;
+  newName = newName.trim();
+  if (!newName) return toast('Naam khali nahi ho sakta!', 'err');
+  var newLoc = prompt('Branch ki Location (jagah ka naam):', curLoc || '');
+  if (newLoc === null) newLoc = curLoc || '';
+  try {
+    await api('/api/stalls/' + id, { method: 'PATCH', body: JSON.stringify({ name: newName, location: newLoc.trim() }) });
+    if (id === currentStallId) {
+      branchName = newName;
+      document.getElementById('hdr-logo').textContent = '🌭❄️ ' + branchName;
+    }
+    toast('✅ Branch update ho gayi!');
+    renderAdminPanel();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function removeStall(id, name) {
+  if (!confirm('Kya aap "' + name + '" ko list se hatana chahte hain?')) return;
+  try {
+    await api('/api/stalls/' + id, { method: 'PATCH', body: JSON.stringify({ active: 0 }) });
+    if (id === currentStallId) {
+      var other = accessibleStalls.find(function (s) { return s.id !== id; });
+      if (other) await switchStall(other.id);
+    }
+    toast('🗑 Branch hata di gayi');
     renderAdminPanel();
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -1500,8 +1561,9 @@ function renderDash(){
     var iid=tl[i].iid;
     todaySold[iid]=(todaySold[iid]||0)+tl[i].qty;
   }
-  // Category totals
+  // Category & Item-wise totals
   var catTot={};
+  var itemTot={};
   for(var i=0;i<tl.length;i++){
     if(!tl[i].isComp){
       var c=grpOf(tl[i].iid,tl[i].cat);
@@ -1509,25 +1571,49 @@ function renderDash(){
       catTot[c].qty+=tl[i].qty;
       catTot[c].pcs+=tl[i].qty*multOf(tl[i].iid);
       catTot[c].total+=tl[i].total;
+      var ik=String(tl[i].iid);
+      if(!itemTot[ik]) itemTot[ik]={name:tl[i].iname,grp:c,qty:0,total:0};
+      itemTot[ik].qty+=tl[i].qty;
+      itemTot[ik].total+=tl[i].total;
     }
   }
   var h='';
   // Category summary
   var catKeys=Object.keys(catTot);
   if(catKeys.length){
-    h+='<div class="card"><div class="card-t">📊 Aaj ki Sale by Category</div>';
+    h+='<div class="card"><div class="card-t">📊 Aaj ki Closing Sale (Alag-Alag)</div>';
     h+='<div class="tw"><table><thead><tr><th>Category</th><th>Qty</th><th>Amount</th></tr></thead><tbody>';
     var grandTotal=0, grandQty=0;
     var gk=orderedKeys(catTot);
     for(var i=0;i<gk.length;i++){
       var cat=gk[i];
       if(catTot[cat]){
-        h+='<tr><td><b>'+cat+'</b></td><td><span class="chip cb">'+catTot[cat].qty+'</span>'+(cat==='Peri Peri Bites'?' <span style="font-size:10px;color:#64748b">('+catTot[cat].pcs+' pcs)</span>':'')+'</td><td style="font-weight:800;color:#10b981">'+fmt(catTot[cat].total)+'</td></tr>';
+        h+='<tr><td><b>'+cat+'</b></td><td><span class="chip cb">'+catTot[cat].qty+'</span>'+(cat==='Peri Peri Bites'?' <span style="font-size:10px;color:#64748b">('+catTot[cat].pcs+' pcs)</span>':'')+'</td><td style="font-weight:800;color:#10b981">Rs.'+fmt(catTot[cat].total)+'</td></tr>';
         grandTotal+=catTot[cat].total; grandQty+=catTot[cat].qty;
       }
     }
-    h+='<tr style="font-weight:900;background:#f8fafc"><td>TOTAL</td><td><span class="chip cg">'+grandQty+'</span></td><td style="color:#10b981">'+fmt(grandTotal)+'</td></tr>';
+    h+='<tr style="font-weight:900;background:#f8fafc"><td>TOTAL</td><td><span class="chip cg">'+grandQty+'</span></td><td style="color:#10b981">Rs.'+fmt(grandTotal)+'</td></tr>';
     h+='</tbody></table></div></div>';
+
+    // Item-by-Item Closing Breakdown
+    h+='<div class="card"><div class="card-t">🧾 Item-wise Closing Detail (Har Item Alag)</div>';
+    var itKeys=Object.keys(itemTot);
+    for(var gi=0;gi<gk.length;gi++){
+      var grpName=gk[gi];
+      var grpItems=[];
+      for(var ii=0;ii<itKeys.length;ii++){
+        if(itemTot[itKeys[ii]].grp===grpName) grpItems.push(itemTot[itKeys[ii]]);
+      }
+      if(!grpItems.length) continue;
+      h+='<div style="margin-bottom:9px"><div style="font-size:11px;font-weight:900;color:#ea580c;padding:4px 0;border-bottom:1.5px solid #fed7aa;margin-bottom:4px">'+grpName+' (Rs.'+fmt(catTot[grpName].total)+')</div>';
+      h+='<div class="tw"><table><tbody>';
+      for(var jj=0;jj<grpItems.length;jj++){
+        var git=grpItems[jj];
+        h+='<tr><td style="font-weight:700">'+git.name+'</td><td style="text-align:center"><span class="chip cb">'+git.qty+'</span></td><td style="text-align:right;font-weight:800;color:#10b981">Rs.'+fmt(git.total)+'</td></tr>';
+      }
+      h+='</tbody></table></div></div>';
+    }
+    h+='</div>';
   } else {
     h+='<div class="card" style="text-align:center;padding:16px;color:#94a3b8;font-weight:700">Aaj abhi koi sale nahi. Bill Tab se shuru karo!</div>';
   }
