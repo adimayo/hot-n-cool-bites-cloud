@@ -173,11 +173,15 @@ tr:last-child td{border-bottom:none}
 <div id="scr-app" class="scr">
   <div class="hdr">
     <div class="hdr-r">
-      <div>
+      <div style="flex:1;min-width:0;padding-right:6px">
         <div class="logo" id="hdr-logo">🌭❄️ Hot n Cool Bites</div>
         <div class="logo-sub" id="hdr-sub">Loading...</div>
+        <div id="stall-sw-wrap" style="display:none;margin-top:5px">
+          <select id="stall-sel" onchange="switchStall(this.value)" style="padding:4px 8px;font-size:11px;font-weight:800;border-radius:7px;background:#1e293b;color:#fbbf24;border:1px solid #334155;width:auto;max-width:100%"></select>
+        </div>
       </div>
       <div class="hdr-btns">
+        <button class="hbtn" onclick="refreshFromCloud()" title="Sync Now">🔄</button>
         <button class="hbtn" onclick="showBkp()">💾 Backup</button>
         <button class="hbtn" onclick="doLogout()">Exit</button>
       </div>
@@ -1441,12 +1445,13 @@ async function addNewStall() {
 
 async function addStaffMember() {
   var name = (document.getElementById('ns-name').value || '').trim();
-  var username = (document.getElementById('ns-user').value || '').trim();
+  var phone = (document.getElementById('ns-phone').value || '').trim();
+  var monthly_salary = parseInt(document.getElementById('ns-salary').value || '0', 10) || 0;
   var pin = (document.getElementById('ns-pin').value || '').trim();
   var stall_id = document.getElementById('ns-stall').value;
-  if (!name || !username || pin.length < 4) return toast('Naam, Username aur 4+ digit PIN bharo!', 'err');
+  if (!name || !phone || pin.length < 4) return toast('Naam, Mobile Number aur 4+ digit PIN bharo!', 'err');
   try {
-    await api('/api/staff', { method: 'POST', body: JSON.stringify({ name: name, username: username, pin: pin, stall_id: stall_id }) });
+    await api('/api/staff', { method: 'POST', body: JSON.stringify({ name: name, phone: phone, monthly_salary: monthly_salary, pin: pin, stall_id: stall_id }) });
     toast('✅ Staff account ban gaya!');
     renderAdminPanel();
   } catch (e) { toast(e.message, 'err'); }
